@@ -4,9 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Project Overview
 
-**wax** is a WhatsApp backup ingestion pipeline. Python + PostgreSQL, standalone.
+**wax** is a WhatsApp backup ingestion pipeline. Downloads encrypted backups from Google Drive, decrypts them, and produces a queryable SQLite database.
 
-Pipeline: Google auth (gpsoauth) → Google Drive appDataFolder → download crypt15 backup → AES-256-GCM decrypt → msgstore.db SQLite.
+Pipeline: gpsoauth `exchange_token` → Google Backup Transport API → download crypt15 → protobuf header parse → HKDF key derivation → AES-256-GCM decrypt → zlib decompress → msgstore.db SQLite.
 
 ## Commands
 
@@ -16,7 +16,8 @@ uv run pytest -v                 # run all tests
 uv run pytest tests/test_crypto.py -v  # run single test file
 uv run ruff check src/ tests/    # lint
 uv run ruff check --fix src/     # auto-fix lint issues
-uv run wax sync                  # run full pipeline (requires env vars)
+uv run --env-file .env wax sync  # run full pipeline
+uv run --env-file .env wax decrypt <file.crypt15>  # decrypt local file
 ```
 
 ## Config (env vars)
@@ -24,58 +25,84 @@ uv run wax sync                  # run full pipeline (requires env vars)
 | Variable | Required | Description |
 |---|---|---|
 | `WAX_GMAIL` | yes | Google account email |
-| `WAX_OAUTH_TOKEN` | yes | oauth_token cookie from accounts.google.com/EmbeddedSetup |
+| `WAX_OAUTH_TOKEN` | yes | oauth_token cookie from accounts.google.com/EmbeddedSetup (single-use) |
 | `WAX_HEX_KEY` | yes | 64-digit hex key from WhatsApp E2E backup |
 | `WAX_ANDROID_ID` | yes | 16-char hex Android device ID |
 | `WAX_DATA_DIR` | no | Override default `~/.wax` |
+
+Master token is cached at `~/.wax/master_token` after first auth (long-lived, survives oauth_token expiry).
 
 ## Architecture
 
 ```
 src/wax/
-  config.py     — env var loading, Config dataclass, boundary validation
-  auth.py       — gpsoauth master login + Drive token exchange, master token cache
-  drive.py      — Drive v3 API: list appDataFolder, download crypt15 backup
-  crypto.py     — crypt15 header parsing, AES-256-GCM decrypt, zlib decompress
+  config.py     — env var loading, Config frozen dataclass, boundary validation
+  auth.py       — gpsoauth exchange_token → master token, _perform_auth_request → drive token
+  drive.py      — Backup Transport API (backup.googleapis.com): list backups, list files, download
+  crypto.py     — crypt15 protobuf header parsing, HKDF key derivation, AES-256-GCM decrypt
   db.py         — msgstore.db SQLite reader: messages, chats, jids
   pipeline.py   — orchestration: auth → download → decrypt → write db
-  cli.py        — argparse entry point (wax sync)
+  cli.py        — argparse entry point (wax sync, wax decrypt)
 ```
 
 ### Pipeline Flow
 
 ```
-oauth_token cookie → gpsoauth master login → master token
-  → exchange for WhatsApp-scoped Drive token
-  → Drive v3 list appDataFolder (msgstore*.crypt15)
-  → download latest backup
-  → parse crypt15 header (IV, ciphertext, GCM tag)
-  → 64-hex-key → 32 bytes → AES-256-GCM decrypt
+oauth_token cookie → gpsoauth.exchange_token() → master token (cached)
+  → gpsoauth._perform_auth_request() with Token field + WhatsApp client_sig
+  → Backup Transport API: GET /clients/wa/backups → list files → download msgstore.db.crypt15
+  → parse protobuf header (size byte, optional features flag, BackupPrefix proto → IV)
+  → HKDF key derivation: HMAC-SHA256(zeros_32, raw_key) → HMAC-SHA256(prk, "backup encryption\x01")
+  → AES-256-GCM decrypt (ciphertext | GCM tag | MD5 checksum)
   → zlib decompress → msgstore.db (SQLite)
 ```
+
+### Auth Details
+
+- `exchange_token()` converts the single-use oauth_token cookie into a long-lived master token (`aas_et/...`)
+- `_perform_auth_request()` bypasses `perform_oauth()` (which returns ServiceDisabled for WhatsApp's client_sig). Uses `Token` field directly (not `EncryptedPasswd`), no `Email` field.
+- `perform_master_login()` is broken since late 2024 (OpenSSL 3.x / DroidGuard issues) — do not use.
 
 ### Crypt15 Format
 
 ```
-[magic string + \x00] [version 0x0F] [32B server salt] [16B google ID]
-[16B IV] [4B ciphertext length BE] [ciphertext] [16B GCM tag]
+[1 byte protobuf size] [optional 0x01 features flag]
+[N bytes BackupPrefix protobuf (contains IV in c15_iv.IV field)]
+[ciphertext] [16B GCM authentication tag] [16B MD5 checksum]
 ```
 
-## Reference Docs
+For multifile/incremental backups, there is no trailing MD5 checksum — just `[ciphertext] [16B GCM tag]`. The code tries the standard format first, falls back to multifile.
 
-- `research/INDEX.md` — original project file map and key patterns
-- `research/docs/whatsapp.md` — full WhatsApp integration docs (config, auth, inbound/outbound, troubleshooting)
-- `research/docs/memory-research.md` — offline memory architecture research
+### Backup Transport API
+
+Base URL: `https://backup.googleapis.com/v1`
+- `GET /clients/wa/backups` — list backups
+- `GET /{backup_name}/files` — list files (paginated)
+- `GET /{file_name}?alt=media` — download file
+
+User-Agent: `WhatsApp/2.24.6.77 A`
+
+### msgstore.db Schema (key tables)
+
+- `message` — `_id`, `chat_row_id`, `from_me`, `timestamp`, `text_data`, `message_type`, `sender_jid_row_id`
+- `chat` — `_id`, `jid_row_id`, `subject`
+- `jid` — `_id`, `raw_string`
 
 ## WhatsApp Protocol Notes
 
 ### JID Formats
-- User: `<number>:<device>@s.whatsapp.net`
+- User: `<number>@s.whatsapp.net`
 - LID: `<id>@lid`
-- Group: `<id>-<timestamp>@g.us`
+- Group: `<id>@g.us`
 - Status: `status@broadcast` (filtered out)
 
 ### Auth Constants
 - WhatsApp package: `com.whatsapp`
 - Client signature: `38a0f7d505fe18fec64fbf343ecaaaf310dbd799` (APK signing cert SHA1)
 - Drive scope: `oauth2:https://www.googleapis.com/auth/drive.appdata`
+
+## Reference Docs
+
+- `research/INDEX.md` — original project file map and key patterns
+- `research/docs/whatsapp.md` — WhatsApp integration docs (config, auth, inbound/outbound)
+- `research/docs/memory-research.md` — offline memory architecture research
