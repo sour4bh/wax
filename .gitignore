@@ -19,3 +19,4 @@ wheels/
 *.db
 *.crypt15
 *.key
+index/

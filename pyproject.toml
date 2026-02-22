@@ -14,6 +14,9 @@ dependencies = [
     "wa-crypt-tools>=0.1.0",
 ]
 
+[project.optional-dependencies]
+search = ["ragrep"]
+
 [project.scripts]
 wax = "wax.cli:main"
 
@@ -29,6 +32,9 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.uv.sources]
+ragrep = { path = "/Users/sour4bh/projects/aidaptive/ragrep", editable = true }
 
 [tool.ruff]
 target-version = "py313"

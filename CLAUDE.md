@@ -18,6 +18,9 @@ uv run ruff check src/ tests/    # lint
 uv run ruff check --fix src/     # auto-fix lint issues
 uv run --env-file .env wax sync  # run full pipeline
 uv run --env-file .env wax decrypt <file.crypt15>  # decrypt local file
+uv sync --extra search           # install search deps (ragrep, torch, faiss, voyageai)
+uv run --env-file .env wax query "search term"     # hybrid search over messages
+uv run --env-file .env wax query "term" --no-generate --scores  # retrieval only
 ```
 
 ## Config (env vars)
@@ -29,6 +32,7 @@ uv run --env-file .env wax decrypt <file.crypt15>  # decrypt local file
 | `WAX_HEX_KEY` | yes | 64-digit hex key from WhatsApp E2E backup |
 | `WAX_ANDROID_ID` | yes | 16-char hex Android device ID |
 | `WAX_DATA_DIR` | no | Override default `~/.wax` |
+| `VOYAGE_API_KEY` | for query | Voyage AI API key (read by voyageai SDK) |
 
 Master token is cached at `~/.wax/master_token` after first auth (long-lived, survives oauth_token expiry).
 
@@ -42,7 +46,8 @@ src/wax/
   crypto.py     — crypt15 protobuf header parsing, HKDF key derivation, AES-256-GCM decrypt
   db.py         — msgstore.db SQLite reader: messages, chats, jids
   pipeline.py   — orchestration: auth → download → decrypt → write db
-  cli.py        — argparse entry point (wax sync, wax decrypt)
+  search.py     — ragrep bridge: export messages → chunk → embed → index → query
+  cli.py        — argparse entry point (wax sync, wax decrypt, wax query)
 ```
 
 ### Pipeline Flow
@@ -100,6 +105,15 @@ User-Agent: `WhatsApp/2.24.6.77 A`
 - WhatsApp package: `com.whatsapp`
 - Client signature: `38a0f7d505fe18fec64fbf343ecaaaf310dbd799` (APK signing cert SHA1)
 - Drive scope: `oauth2:https://www.googleapis.com/auth/drive.appdata`
+
+### Search (wax query)
+
+ragrep is an optional dependency (`uv sync --extra search`) providing hybrid search:
+- Messages are grouped into 1-hour conversation windows → ragrep Documents
+- Documents are chunked, embedded (Voyage AI), and indexed (FAISS + BM25)
+- Query uses dense + BM25 + RRF fusion + reranking
+- Index stored at `~/.wax/index/` (auto-built on first query)
+- `search.py` calls ragrep's lower-level APIs directly (not `ingest()` which reads JSONL)
 
 ## Reference Docs
 
