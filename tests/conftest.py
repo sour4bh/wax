@@ -39,19 +39,18 @@ def msgstore_db(tmp_path):
             message_type INTEGER
         )
     """)
-    # Seed test data
+    # Seed test data — enough messages to exceed MIN_WINDOW_TOKENS (30)
     conn.execute("INSERT INTO jid VALUES (1, '15551234567@s.whatsapp.net', 's.whatsapp.net')")
     conn.execute("INSERT INTO jid VALUES (2, '15559876543@s.whatsapp.net', 's.whatsapp.net')")
     conn.execute("INSERT INTO chat VALUES (1, 1, NULL)")
-    conn.execute(
-        "INSERT INTO message VALUES (1, 1, 2, 0, 'hello', 1700000000000, NULL)"
-    )
-    conn.execute(
-        "INSERT INTO message VALUES (2, 1, 2, 0, 'world', 1700000001000, NULL)"
-    )
-    conn.execute(
-        "INSERT INTO message VALUES (3, 1, NULL, 1, 'hi back', 1700000002000, NULL)"
-    )
+    msgs = [
+        (1, 1, 2, 0, "hello how are you doing today", 1700000000000, None),
+        (2, 1, 2, 0, "I was thinking we should meet up this weekend", 1700000001000, None),
+        (3, 1, None, 1, "yeah that sounds great, where should we go", 1700000002000, None),
+        (4, 1, 2, 0, "maybe that new italian place downtown", 1700000003000, None),
+        (5, 1, None, 1, "perfect lets do saturday evening around seven", 1700000004000, None),
+    ]
+    conn.executemany("INSERT INTO message VALUES (?, ?, ?, ?, ?, ?, ?)", msgs)
     conn.commit()
     conn.close()
     return db_path

@@ -32,6 +32,9 @@ def main() -> None:
         "--no-generate", action="store_true", help="skip LLM answer, retrieval only"
     )
     query_parser.add_argument("--reindex", action="store_true", help="rebuild search index")
+    query_parser.add_argument(
+        "--batch", action="store_true", help="use provider Batch API (cheaper, slower)"
+    )
 
     args = parser.parse_args()
 
@@ -75,7 +78,7 @@ def main() -> None:
             sys.exit(1)
 
         if args.reindex:
-            ensure_index(db_path, force=True)
+            ensure_index(db_path, force=True, batch=args.batch)
 
         result = query(
             args.term,

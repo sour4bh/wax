@@ -11,8 +11,28 @@ from wax.db import Message, get_chats, get_messages, open_db
 log = logging.getLogger("wax.search")
 
 INDEX_DIR = WAX_DIR / "index"
-WINDOW_GAP_MS = 60 * 60 * 1000  # 1 hour
 MAX_WINDOW_MESSAGES = 200
+MIN_WINDOW_TOKENS = 30
+
+# Multi-scale overlapping windows: same messages at different granularities.
+# Short windows capture specific exchanges, long windows capture day-long topics.
+# RRF naturally boosts chunks that appear across multiple scales.
+WINDOW_GAPS_MS = [
+    1 * 3600_000,   # 1 hour — precise exchanges
+    8 * 3600_000,   # 8 hours — half-day conversations
+    24 * 3600_000,  # 24 hours — full-day threads
+]
+
+SKIP_JIDS = {
+    "status@broadcast",
+    "122858177052730@lid",  # clawd bot
+}
+
+EMBEDDING_MODELS = [
+    {"provider": "voyage", "model_name": "voyage-4-large"},
+    {"provider": "openai", "model_name": "text-embedding-3-small"},
+    {"provider": "gemini", "model_name": "gemini-embedding-001"},
+]
 
 
 def _format_jid(jid: str) -> str:
@@ -20,10 +40,15 @@ def _format_jid(jid: str) -> str:
     return jid.split("@")[0]
 
 
-def _window_id(chat_jid: str, window_start_ts: int) -> str:
-    """Stable document ID for a chat window."""
-    raw = f"{chat_jid}:{window_start_ts}"
+def _window_id(chat_jid: str, window_start_ts: int, gap_ms: int) -> str:
+    """Stable document ID for a chat window at a given scale."""
+    raw = f"{chat_jid}:{window_start_ts}:{gap_ms}"
     return f"wa:{hashlib.sha256(raw.encode()).hexdigest()[:12]}"
+
+
+def _approx_tokens(text: str) -> int:
+    """Approximate token count."""
+    return max(len(text.split()), len(text) // 4)
 
 
 def _group_into_windows(msgs: list[Message], gap_ms: int) -> list[list[Message]]:
@@ -39,82 +64,95 @@ def _group_into_windows(msgs: list[Message], gap_ms: int) -> list[list[Message]]
     return windows
 
 
+def _render_window(window: list[Message]) -> str:
+    """Render a message window into text content."""
+    lines = []
+    for msg in window[:MAX_WINDOW_MESSAGES]:
+        if not msg.text:
+            continue
+        if msg.from_me:
+            sender = "me"
+        elif msg.sender_jid:
+            sender = _format_jid(msg.sender_jid)
+        else:
+            sender = "them"
+        lines.append(f"{sender}: {msg.text}")
+    return "\n".join(lines)
+
+
+def _get_index():
+    """Lazy-create the ragrep Index instance."""
+    from ragrep import Index
+
+    return Index(index_dir=INDEX_DIR, embedding_models=EMBEDDING_MODELS)
+
+
 def export_documents(db_path: Path) -> list:
-    """Export WhatsApp messages as ragrep Documents, grouped by conversation windows."""
-    from ragrep.models import Document
+    """Export WhatsApp messages as ragrep Documents using multi-scale overlapping windows."""
+    from ragrep import Document
 
     conn = open_db(db_path)
     chats = get_chats(conn)
     docs: list[Document] = []
+    seen_ids: set[str] = set()
 
     for chat in chats:
-        if not chat.jid or chat.jid == "status@broadcast":
+        if not chat.jid or chat.jid in SKIP_JIDS:
             continue
 
         msgs = get_messages(conn, chat_jid=chat.jid, limit=100_000)
         if not msgs:
             continue
 
-        # get_messages returns DESC, sort chronologically
         msgs.sort(key=lambda m: m.timestamp)
-
         chat_label = chat.subject or _format_jid(chat.jid)
         is_group = chat.jid.endswith("@g.us")
 
-        for window in _group_into_windows(msgs, WINDOW_GAP_MS):
-            lines = []
-            for msg in window[:MAX_WINDOW_MESSAGES]:
-                if not msg.text:
+        for gap_ms in WINDOW_GAPS_MS:
+            for window in _group_into_windows(msgs, gap_ms):
+                content = _render_window(window)
+                if _approx_tokens(content) < MIN_WINDOW_TOKENS:
                     continue
-                if msg.from_me:
-                    sender = "me"
-                elif msg.sender_jid:
-                    sender = _format_jid(msg.sender_jid)
-                else:
-                    sender = "them"
-                lines.append(f"{sender}: {msg.text}")
 
-            content = "\n".join(lines)
-            if len(content) < 20:
-                continue
+                first_ts = window[0].timestamp
+                doc_id = _window_id(chat.jid, first_ts, gap_ms)
 
-            first_ts = window[0].timestamp
-            last_ts = window[-1].timestamp
-            first_dt = datetime.fromtimestamp(first_ts / 1000, tz=UTC)
+                # Deduplicate: different scales can produce identical windows
+                if doc_id in seen_ids:
+                    continue
+                seen_ids.add(doc_id)
 
-            docs.append(Document(
-                id=_window_id(chat.jid, first_ts),
-                source="whatsapp",
-                content=content,
-                title=f"{chat_label}: {first_dt.strftime('%Y-%m-%d %H:%M')}",
-                metadata={
-                    "chat_jid": chat.jid,
-                    "chat_name": chat_label,
-                    "is_group": int(is_group),
-                    "message_count": len(window),
-                    "date": first_dt.strftime("%Y-%m-%d"),
-                    "window_start": first_ts,
-                    "window_end": last_ts,
-                },
-            ))
+                last_ts = window[-1].timestamp
+                first_dt = datetime.fromtimestamp(first_ts / 1000, tz=UTC)
+                gap_h = gap_ms // 3600_000
+
+                docs.append(Document(
+                    id=doc_id,
+                    source="whatsapp",
+                    content=content,
+                    title=f"{chat_label}: {first_dt.strftime('%Y-%m-%d %H:%M')}",
+                    metadata={
+                        "chat_jid": chat.jid,
+                        "chat_name": chat_label,
+                        "is_group": int(is_group),
+                        "message_count": len(window),
+                        "date": first_dt.strftime("%Y-%m-%d"),
+                        "window_start": first_ts,
+                        "window_end": last_ts,
+                        "window_gap_h": gap_h,
+                    },
+                ))
 
     conn.close()
     log.info("exported %d documents from %d chats", len(docs), len(chats))
     return docs
 
 
-def ensure_index(db_path: Path, *, force: bool = False) -> Path:
+def ensure_index(db_path: Path, *, force: bool = False, batch: bool = False) -> Path:
     """Build ragrep search index from WhatsApp messages if not already indexed."""
-    from ragrep.ingest.chunk import chunk_all
-    from ragrep.ingest.embed import make_embedder
-    from ragrep.ingest.store import (
-        build_bm25_index,
-        build_faiss_index,
-        index_exists,
-        save_index,
-    )
+    index = _get_index()
 
-    if not force and index_exists(INDEX_DIR):
+    if not force and index.exists():
         log.info("index exists at %s", INDEX_DIR)
         return INDEX_DIR
 
@@ -123,42 +161,9 @@ def ensure_index(db_path: Path, *, force: bool = False) -> Path:
     if not docs:
         raise RuntimeError("no documents to index — is msgstore.db populated?")
 
-    chunks = chunk_all(docs)
-    log.info("chunked %d docs into %d chunks", len(docs), len(chunks))
-
-    embedder = make_embedder("voyage", "voyage-code-3")
-    embeddings = embedder.embed_documents([c.content for c in chunks])
-
-    faiss_index = build_faiss_index(embeddings)
-    bm25 = build_bm25_index(chunks)
-    save_index(INDEX_DIR, faiss_index, chunks, bm25)
-
-    log.info("index built: %d chunks at %s", len(chunks), INDEX_DIR)
+    stats = index.ingest(docs, force=force, batch=batch)
+    log.info("index built: %d chunks at %s", stats.chunks, INDEX_DIR)
     return INDEX_DIR
-
-
-def _make_config(*, top_k_rerank: int = 5):
-    """Build a ragrep Config pointing to wax's index directory."""
-    from ragrep.config import (
-        Config,
-        DataConfig,
-        EmbeddingConfig,
-        GenerationConfig,
-        IngestConfig,
-        RerankerConfig,
-        RetrievalConfig,
-        ScrapeConfig,
-    )
-
-    return Config(
-        data=DataConfig(raw_dir=str(WAX_DIR / "raw"), index_dir=str(INDEX_DIR)),
-        ingest=IngestConfig(),
-        embedding=EmbeddingConfig(),
-        reranker=RerankerConfig(),
-        retrieval=RetrievalConfig(top_k_rerank=top_k_rerank),
-        generation=GenerationConfig(),
-        scrape=ScrapeConfig(),
-    )
 
 
 def query(
@@ -170,18 +175,15 @@ def query(
     no_generate: bool = False,
 ):
     """Search WhatsApp messages using ragrep's hybrid retrieval pipeline."""
-    from ragrep.ingest.store import index_exists
-    from ragrep.query.pipeline import QueryEngine
+    index = _get_index()
 
-    if not index_exists(INDEX_DIR):
+    if not index.exists():
         log.info("no index found, building...")
         ensure_index(db_path)
 
     # Fetch more results when filtering, since post-filter reduces count
-    rerank_k = n * 4 if chat_filter else n
-    config = _make_config(top_k_rerank=rerank_k)
-    engine = QueryEngine(config)
-    result = engine.query(term, no_generate=no_generate)
+    top_k = n * 4 if chat_filter else n
+    result = index.query(term, top_k=top_k, no_generate=no_generate)
 
     # Post-filter by chat if specified
     if chat_filter:

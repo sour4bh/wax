@@ -45,7 +45,11 @@ def test_export_documents(msgstore_db):
 
     docs = export_documents(msgstore_db)
     assert len(docs) > 0
-    doc = docs[0]
-    assert doc.source == "whatsapp"
-    assert doc.metadata["chat_jid"] == "15551234567@s.whatsapp.net"
-    assert "hello" in doc.content
+    # All scales produce the same window (messages are seconds apart),
+    # but dedup keeps only one per scale since IDs include gap_ms
+    assert all(d.source == "whatsapp" for d in docs)
+    assert all(d.metadata["chat_jid"] == "15551234567@s.whatsapp.net" for d in docs)
+    assert any("hello" in d.content for d in docs)
+    # Multi-scale: should have docs at different gap hours
+    gap_hours = {d.metadata["window_gap_h"] for d in docs}
+    assert gap_hours == {1, 8, 24}
