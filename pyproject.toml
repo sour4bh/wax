@@ -10,12 +10,10 @@ requires-python = ">=3.13"
 dependencies = [
     "gpsoauth==1.1.1",
     "pycryptodome>=3.20",
+    "ragrep",
     "requests>=2.31",
     "wa-crypt-tools>=0.1.0",
 ]
-
-[project.optional-dependencies]
-search = ["ragrep"]
 
 [project.scripts]
 wax = "wax.cli:main"

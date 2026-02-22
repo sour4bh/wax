@@ -1936,13 +1936,9 @@ source = { editable = "." }
 dependencies = [
     { name = "gpsoauth" },
     { name = "pycryptodome" },
+    { name = "ragrep" },
     { name = "requests" },
     { name = "wa-crypt-tools" },
-]
-
-[package.optional-dependencies]
-search = [
-    { name = "ragrep" },
 ]
 
 [package.dev-dependencies]
@@ -1955,11 +1951,10 @@ dev = [
 requires-dist = [
     { name = "gpsoauth", specifier = "==1.1.1" },
     { name = "pycryptodome", specifier = ">=3.20" },
-    { name = "ragrep", marker = "extra == 'search'", editable = "../../projects/aidaptive/ragrep" },
+    { name = "ragrep", editable = "../../projects/aidaptive/ragrep" },
     { name = "requests", specifier = ">=2.31" },
     { name = "wa-crypt-tools", specifier = ">=0.1.0" },
 ]
-provides-extras = ["search"]
 
 [package.metadata.requires-dev]
 dev = [
