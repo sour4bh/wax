@@ -161,7 +161,7 @@ def ensure_index(db_path: Path, *, force: bool = False, batch: bool = False) -> 
     if not docs:
         raise RuntimeError("no documents to index — is msgstore.db populated?")
 
-    stats = index.ingest(docs, force=force, batch=batch)
+    stats = index.ingest(docs, batch=batch)
     log.info("index built: %d chunks at %s", stats.chunks, INDEX_DIR)
     return INDEX_DIR
 

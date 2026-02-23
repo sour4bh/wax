@@ -20,6 +20,8 @@ uv run --env-file .env wax sync  # run full pipeline
 uv run --env-file .env wax decrypt <file.crypt15>  # decrypt local file
 uv run --env-file .env wax query "search term"     # hybrid search over messages
 uv run --env-file .env wax query "term" --no-generate --scores  # retrieval only
+uv run --env-file .env wax query "term" --reindex               # rebuild index (uses embed cache)
+uv run --env-file .env wax query "term" --reindex --batch       # rebuild using provider Batch APIs
 ```
 
 ## Config (env vars)
@@ -31,7 +33,9 @@ uv run --env-file .env wax query "term" --no-generate --scores  # retrieval only
 | `WAX_HEX_KEY` | yes | 64-digit hex key from WhatsApp E2E backup |
 | `WAX_ANDROID_ID` | yes | 16-char hex Android device ID |
 | `WAX_DATA_DIR` | no | Override default `~/.wax` |
-| `VOYAGE_API_KEY` | for query | Voyage AI API key (read by voyageai SDK) |
+| `VOYAGE_API_KEY` | for query | Voyage AI embedding + reranking |
+| `OPENAI_API_KEY` | for query | OpenAI embedding |
+| `GEMINI_API_KEY` | for query | Gemini embedding |
 
 Master token is cached at `~/.wax/master_token` after first auth (long-lived, survives oauth_token expiry).
 
@@ -107,12 +111,23 @@ User-Agent: `WhatsApp/2.24.6.77 A`
 
 ### Search (wax query)
 
-ragrep is a core dependency providing hybrid search:
-- Messages are grouped into 1-hour conversation windows → ragrep Documents
-- Documents are chunked, embedded (Voyage AI), and indexed (FAISS + BM25)
-- Query uses dense + BM25 + RRF fusion + reranking
-- Index stored at `~/.wax/index/` (auto-built on first query)
-- `search.py` calls ragrep's lower-level APIs directly (not `ingest()` which reads JSONL)
+Uses ragrep `Index` SDK (`from ragrep import Index, Document`) for hybrid RAG search.
+
+**Document creation** (`search.py`):
+- Messages grouped into multi-scale overlapping windows (1h/8h/24h gaps)
+- Same messages appear at different granularities; RRF boosts cross-scale matches
+- MIN_WINDOW_TOKENS=30 filters noise, MAX_WINDOW_MESSAGES=200 caps size
+- SKIP_JIDS filters `status@broadcast` and bot JIDs
+
+**Embedding** — 3 models for diversity:
+- `voyage-4-large` (1024d), `text-embedding-3-small` (1536d), `gemini-embedding-001` (3072d)
+- Per-model content-hash cache at `~/.wax/index/embed_cache.pkl` (avoids re-embedding)
+- Sync path: adaptive throttling + checkpointing per model
+- Batch path (`--batch`): `submit_batch()` all models in parallel → `collect_batch()` sequentially with incremental cache saves
+
+**Query pipeline**: multi-model dense retrieval + BM25 + RRF fusion + Voyage reranking
+
+**Index**: stored at `~/.wax/index/`, auto-built on first query, `--reindex` rebuilds (preserves embed cache)
 
 ## Reference Docs
 
