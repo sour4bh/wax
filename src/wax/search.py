@@ -84,7 +84,7 @@ def _get_index():
     """Lazy-create the ragrep Index instance."""
     from ragrep import Index
 
-    return Index(index_dir=INDEX_DIR, embedding_models=EMBEDDING_MODELS)
+    return Index(index_dir=INDEX_DIR, embedding_models=EMBEDDING_MODELS, dedup_threshold=0.5)
 
 
 def export_documents(db_path: Path) -> list:
