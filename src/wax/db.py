@@ -21,6 +21,23 @@ class Chat:
     message_count: int
 
 
+@dataclass
+class MediaMessage:
+    message_id: int
+    chat_jid: str
+    timestamp: int
+    from_me: bool
+    message_type: int
+    media_key: bytes | None
+    direct_path: str | None
+    message_url: str | None
+    file_hash: str | None
+    mime_type: str | None
+    file_size: int | None
+    media_name: str | None
+    media_caption: str | None
+
+
 def open_db(path: Path) -> sqlite3.Connection:
     """Open msgstore.db read-only."""
     if not path.exists():
@@ -107,6 +124,59 @@ def get_chats(conn: sqlite3.Connection) -> list[Chat]:
             jid=r["jid"] or "",
             subject=r["subject"],
             message_count=r["message_count"],
+        )
+        for r in rows
+    ]
+
+
+def get_media_messages(
+    conn: sqlite3.Connection,
+    chat_jid: str | None = None,
+    media_types: list[int] | None = None,
+    limit: int = 100_000,
+) -> list[MediaMessage]:
+    """Query messages with media metadata."""
+    query = """
+        SELECT m._id, m.timestamp, m.from_me, m.message_type,
+               j2.raw_string AS chat_jid,
+               mm.media_key, mm.direct_path, mm.message_url,
+               mm.file_hash, mm.mime_type, mm.file_size,
+               mm.media_name, mm.media_caption
+        FROM message m
+        JOIN message_media mm ON mm.message_row_id = m._id
+        JOIN chat c ON m.chat_row_id = c._id
+        JOIN jid j2 ON c.jid_row_id = j2._id
+        WHERE mm.media_key IS NOT NULL
+    """
+    params: list = []
+
+    if chat_jid:
+        query += " AND j2.raw_string = ?"
+        params.append(chat_jid)
+    if media_types:
+        placeholders = ",".join("?" * len(media_types))
+        query += f" AND m.message_type IN ({placeholders})"
+        params.extend(media_types)
+
+    query += " ORDER BY m.timestamp DESC LIMIT ?"
+    params.append(limit)
+
+    rows = conn.execute(query, params).fetchall()
+    return [
+        MediaMessage(
+            message_id=r["_id"],
+            chat_jid=r["chat_jid"] or "",
+            timestamp=r["timestamp"],
+            from_me=bool(r["from_me"]),
+            message_type=r["message_type"],
+            media_key=r["media_key"],
+            direct_path=r["direct_path"],
+            message_url=r["message_url"],
+            file_hash=r["file_hash"],
+            mime_type=r["mime_type"],
+            file_size=r["file_size"],
+            media_name=r["media_name"],
+            media_caption=r["media_caption"],
         )
         for r in rows
     ]

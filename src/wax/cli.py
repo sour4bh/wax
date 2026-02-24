@@ -64,6 +64,16 @@ def main() -> None:
     import_parser = contacts_sub.add_parser("import", help="import contacts from CSV/JSON")
     import_parser.add_argument("file", type=Path, help="path to CSV or JSON file")
 
+    media_parser = sub.add_parser("media", help="download and decrypt media files")
+    media_parser.add_argument(
+        "--type", nargs="+", dest="media_types",
+        choices=["image", "video", "audio", "document"],
+        help="filter by media type",
+    )
+    media_parser.add_argument("-c", "--chat", help="filter by chat JID or name substring")
+    media_parser.add_argument("--dry-run", action="store_true", help="preview downloads")
+    media_parser.add_argument("--no-skip", action="store_true", help="re-download existing files")
+
     args = parser.parse_args()
 
     if not args.command:
@@ -102,6 +112,9 @@ def main() -> None:
     elif args.command == "contacts":
         _handle_contacts(args)
 
+    elif args.command == "media":
+        _handle_media(args)
+
     elif args.command == "query":
         from wax.search import ensure_index, query
 
@@ -126,6 +139,47 @@ def main() -> None:
             _print_json(result, args.scores)
         else:
             _print_text(result, args.scores)
+
+
+def _handle_media(args) -> None:
+    from wax.db import open_db, resolve_chat_jid
+    from wax.media import download_all_media
+
+    data_dir = Path(os.environ.get("WAX_DATA_DIR", str(WAX_DIR)))
+    db_path = data_dir / "msgstore.db"
+    if not db_path.exists():
+        log.error("msgstore.db not found at %s — run 'wax sync' first", db_path)
+        sys.exit(1)
+
+    chat_jid = None
+    if args.chat:
+        conn = open_db(db_path)
+        chat_jid = resolve_chat_jid(conn, args.chat)
+        conn.close()
+        if not chat_jid:
+            log.error("no chat matching '%s'", args.chat)
+            sys.exit(1)
+        log.info("media for: %s", chat_jid)
+
+    result = download_all_media(
+        db_path,
+        data_dir,
+        media_types=args.media_types,
+        chat_jid=chat_jid,
+        skip_existing=not args.no_skip,
+        dry_run=args.dry_run,
+    )
+
+    log.info(
+        "done: %d total, %d downloaded, %d decrypted, %d skipped, %d failed",
+        result.total, result.downloaded, result.decrypted,
+        result.skipped, result.failed,
+    )
+    if result.errors:
+        for err in result.errors[:20]:
+            log.warning(err)
+        if len(result.errors) > 20:
+            log.warning("... and %d more errors", len(result.errors) - 20)
 
 
 def _handle_stats(args) -> None:

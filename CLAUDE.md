@@ -22,6 +22,15 @@ uv run --env-file .env wax query "search term"     # hybrid search over messages
 uv run --env-file .env wax query "term" --no-generate --scores  # retrieval only
 uv run --env-file .env wax query "term" --reindex               # rebuild index (uses embed cache)
 uv run --env-file .env wax query "term" --reindex --batch       # rebuild using provider Batch APIs
+uv run wax stats                          # overall summary + top chats
+uv run wax stats --all -c "Family"        # all analytics for one chat
+uv run wax stats --heatmap --json         # specific metric, JSON output
+uv run wax contacts list                  # show resolved contacts
+uv run wax contacts set <jid> <name>      # set name override
+uv run wax contacts import contacts.csv   # bulk import (jid,name CSV or JSON)
+uv run --env-file .env wax media --dry-run           # preview media downloads
+uv run --env-file .env wax media --type image video  # download specific types
+uv run --env-file .env wax media -c "Family"         # download for one chat
 ```
 
 ## Config (env vars)
@@ -47,10 +56,13 @@ src/wax/
   auth.py       — gpsoauth exchange_token → master token, _perform_auth_request → drive token
   drive.py      — Backup Transport API (backup.googleapis.com): list backups, list files, download
   crypto.py     — crypt15 protobuf header parsing, HKDF key derivation, AES-256-GCM decrypt
-  db.py         — msgstore.db SQLite reader: messages, chats, jids
+  db.py         — msgstore.db SQLite reader: messages, chats, jids, media messages
+  contacts.py   — JID-to-name resolver: wa.db + user overrides (~/.wax/contacts.json)
+  stats.py      — chat analytics: heatmaps, response times, emoji, media, starters, lengths
+  media.py      — media download + decrypt: HKDF key derivation, AES-256-CBC, CDN download
   pipeline.py   — orchestration: auth → download → decrypt → write db
   search.py     — ragrep bridge: export messages → chunk → embed → index → query
-  cli.py        — argparse entry point (wax sync, wax decrypt, wax query)
+  cli.py        — argparse entry point (wax sync/decrypt/query/stats/contacts/media)
 ```
 
 ### Pipeline Flow
@@ -95,6 +107,7 @@ User-Agent: `WhatsApp/2.24.6.77 A`
 - `message` — `_id`, `chat_row_id`, `from_me`, `timestamp`, `text_data`, `message_type`, `sender_jid_row_id`
 - `chat` — `_id`, `jid_row_id`, `subject`
 - `jid` — `_id`, `raw_string`
+- `message_media` — `message_row_id` (PK/FK), `media_key`, `direct_path`, `message_url`, `file_hash`, `mime_type`, `file_size`, `media_name`
 
 ## WhatsApp Protocol Notes
 
@@ -132,6 +145,32 @@ Uses ragrep `Index` SDK (`from ragrep import Index, Document`) for hybrid RAG se
 - Config: `dedup_threshold` on ragrep `Index` constructor (0.0 = off); lives in `RetrievalConfig`
 
 **Index**: stored at `~/.wax/index/`, auto-built on first query, `--reindex` rebuilds (preserves embed cache)
+
+### Contacts (wax contacts)
+
+- `contacts.py` resolves JIDs to display names; priority: user overrides > wa.db > stripped JID
+- wa.db downloaded alongside msgstore during `wax sync` (best-effort, same crypt15 key)
+- Overrides stored at `~/.wax/contacts.json` (`{jid: name}`)
+- Names baked into search documents — changing names requires `--reindex`
+
+### Stats (wax stats)
+
+- Pure SQL analytics on msgstore.db, no external dependencies
+- Modes: `summary`, `top_chats`, `heatmap`, `response_times`, `emoji`, `media`, `starters`, `lengths`
+- System message types `{7, 15, 25, 26, 27, 28, 45}` excluded from counts
+- Conversation gap: 8h (`CONVERSATION_GAP_MS`); response time cap: 24h
+- ASCII heatmap: 7x24 grid with quartile density chars (`. - = #`)
+
+### Media (wax media)
+
+Per-file encryption separate from backup crypt15:
+- `media_key` (32B) from `message_media` table → HKDF-SHA256 expand with type-specific info strings
+- Info strings: `"WhatsApp Image Keys"`, `"WhatsApp Video Keys"`, `"WhatsApp Audio Keys"`, `"WhatsApp Document Keys"`
+- 112B output: IV (16) + cipher key (32) + MAC key (32) + ref key (32)
+- AES-256-CBC decrypt + HMAC-SHA256 verification (10B truncated MAC at file end)
+- CDN URLs expire ~30 days; `message_url` preferred, fallback `mmg.whatsapp.net/{direct_path}`
+- Files saved to `~/.wax/media/<type>/<YYYY-MM>/<msgid>_<name>.<ext>`
+- Message types: 1=image, 3=video, 9=document, 10/13=audio, 49=sticker, 55=gif, 57=video_note
 
 ## Reference Docs
 
