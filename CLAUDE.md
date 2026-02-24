@@ -45,6 +45,7 @@ uv run --env-file .env wax media -c "Family"         # download for one chat
 | `VOYAGE_API_KEY` | for query | Voyage AI embedding + reranking |
 | `OPENAI_API_KEY` | for query | OpenAI embedding |
 | `GEMINI_API_KEY` | for query | Gemini embedding |
+| `GOG_KEYRING_PASSWORD` | for contacts | gog CLI keyring password (for Google Contacts refresh) |
 
 Master token is cached at `~/.wax/master_token` after first auth (long-lived, survives oauth_token expiry).
 
@@ -63,6 +64,8 @@ src/wax/
   pipeline.py   — orchestration: auth → download → decrypt → write db
   search.py     — ragrep bridge: export messages → chunk → embed → index → query
   cli.py        — argparse entry point (wax sync/decrypt/query/stats/contacts/media)
+refresh-contacts.py — Google Contacts → WhatsApp JID matching + group subjects
+wax-nightly.sh      — cron script: sync → contacts refresh → media download
 ```
 
 ### Pipeline Flow
@@ -152,6 +155,11 @@ Uses ragrep `Index` SDK (`from ragrep import Index, Document`) for hybrid RAG se
 - wa.db downloaded alongside msgstore during `wax sync` (best-effort, same crypt15 key)
 - Overrides stored at `~/.wax/contacts.json` (`{jid: name}`)
 - Names baked into search documents — changing names requires `--reindex`
+- `refresh-contacts.py` auto-populates contacts from Google Contacts via `gog` CLI:
+  - Fetches all contacts, normalizes phone numbers, matches to WhatsApp JIDs
+  - Also adds group chat subjects from msgstore.db
+  - Manual overrides (`wax contacts set`) are preserved across refreshes
+  - Requires `WAX_GMAIL` + `GOG_KEYRING_PASSWORD` env vars
 
 ### Stats (wax stats)
 
@@ -171,6 +179,22 @@ Per-file encryption separate from backup crypt15:
 - CDN URLs expire ~30 days; `message_url` preferred, fallback `mmg.whatsapp.net/{direct_path}`
 - Files saved to `~/.wax/media/<type>/<YYYY-MM>/<msgid>_<name>.<ext>`
 - Message types: 1=image, 3=video, 9=document, 10/13=audio, 49=sticker, 55=gif, 57=video_note
+
+## Deployment
+
+Deployed on Oracle Cloud VM (`ssh oracle`, Ubuntu 24.04) for nightly ingestion.
+
+```
+~/dev/wax/          — repo clone (ragrep dep at ~/dev/ragrep/)
+~/dev/wax/.env      — all env vars (WAX_*, API keys, GOG_KEYRING_PASSWORD)
+~/.wax/             — data dir: msgstore.db, wa.db, master_token, contacts.json, media/
+```
+
+- **Cron**: `30 21 * * *` (21:30 UTC = 3:00am IST) runs `wax-nightly.sh`
+- **Pipeline**: sync (download + decrypt backup) → contacts (Google refresh + groups) → media (CDN download + decrypt)
+- **Logs**: `~/.wax/nightly.log` (append-only)
+- **gog CLI**: `/usr/local/bin/gog` with keyring at `~/.config/gogcli/`
+- **ragrep**: local path dep at `~/dev/ragrep/` (rsync from local, not git-cloned)
 
 ## Reference Docs
 
