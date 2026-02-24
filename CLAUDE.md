@@ -125,7 +125,11 @@ Uses ragrep `Index` SDK (`from ragrep import Index, Document`) for hybrid RAG se
 - Sync path: adaptive throttling + checkpointing per model
 - Batch path (`--batch`): `submit_batch()` all models in parallel → `collect_batch()` sequentially with incremental cache saves
 
-**Query pipeline**: multi-model dense retrieval + BM25 + RRF fusion + Voyage reranking
+**Query pipeline**: multi-model dense retrieval + BM25 + RRF fusion + Voyage reranking + content-overlap dedup
+- After reranking, groups similar results by word-token Jaccard similarity (`dedup_threshold=0.5`)
+- Overlapping multi-scale windows boost the representative's RRF score (consensus signal), then collapse
+- Reranker fetches `top_k * 3` candidates to compensate for dedup reduction
+- Config: `dedup_threshold` on ragrep `Index` constructor (0.0 = off); lives in `RetrievalConfig`
 
 **Index**: stored at `~/.wax/index/`, auto-built on first query, `--reindex` rebuilds (preserves embed cache)
 

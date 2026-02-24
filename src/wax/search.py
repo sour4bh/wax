@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from wax.config import WAX_DIR
+from wax.contacts import build_resolver, resolve
 from wax.db import Message, get_chats, get_messages, open_db
 
 log = logging.getLogger("wax.search")
@@ -35,11 +36,6 @@ EMBEDDING_MODELS = [
 ]
 
 
-def _format_jid(jid: str) -> str:
-    """Convert JID to human-readable label."""
-    return jid.split("@")[0]
-
-
 def _window_id(chat_jid: str, window_start_ts: int, gap_ms: int) -> str:
     """Stable document ID for a chat window at a given scale."""
     raw = f"{chat_jid}:{window_start_ts}:{gap_ms}"
@@ -64,7 +60,7 @@ def _group_into_windows(msgs: list[Message], gap_ms: int) -> list[list[Message]]
     return windows
 
 
-def _render_window(window: list[Message]) -> str:
+def _render_window(window: list[Message], contacts: dict[str, str]) -> str:
     """Render a message window into text content."""
     lines = []
     for msg in window[:MAX_WINDOW_MESSAGES]:
@@ -73,7 +69,7 @@ def _render_window(window: list[Message]) -> str:
         if msg.from_me:
             sender = "me"
         elif msg.sender_jid:
-            sender = _format_jid(msg.sender_jid)
+            sender = resolve(msg.sender_jid, contacts)
         else:
             sender = "them"
         lines.append(f"{sender}: {msg.text}")
@@ -87,9 +83,12 @@ def _get_index():
     return Index(index_dir=INDEX_DIR, embedding_models=EMBEDDING_MODELS, dedup_threshold=0.5)
 
 
-def export_documents(db_path: Path) -> list:
+def export_documents(db_path: Path, data_dir: Path | None = None) -> list:
     """Export WhatsApp messages as ragrep Documents using multi-scale overlapping windows."""
     from ragrep import Document
+
+    data_dir = data_dir or WAX_DIR
+    contacts = build_resolver(data_dir, data_dir / "wa.db")
 
     conn = open_db(db_path)
     chats = get_chats(conn)
@@ -105,12 +104,12 @@ def export_documents(db_path: Path) -> list:
             continue
 
         msgs.sort(key=lambda m: m.timestamp)
-        chat_label = chat.subject or _format_jid(chat.jid)
+        chat_label = chat.subject or resolve(chat.jid, contacts)
         is_group = chat.jid.endswith("@g.us")
 
         for gap_ms in WINDOW_GAPS_MS:
             for window in _group_into_windows(msgs, gap_ms):
-                content = _render_window(window)
+                content = _render_window(window, contacts)
                 if _approx_tokens(content) < MIN_WINDOW_TOKENS:
                     continue
 

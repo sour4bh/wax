@@ -75,6 +75,22 @@ def get_messages(
     ]
 
 
+def resolve_chat_jid(conn: sqlite3.Connection, filter_str: str) -> str | None:
+    """Find the first chat JID matching a substring of JID or subject."""
+    rows = conn.execute("""
+        SELECT j.raw_string AS jid, c.subject
+        FROM chat c
+        JOIN jid j ON c.jid_row_id = j._id
+    """).fetchall()
+    filt = filter_str.lower()
+    for r in rows:
+        jid = r["jid"] or ""
+        subject = r["subject"] or ""
+        if filt in jid.lower() or filt in subject.lower():
+            return jid
+    return None
+
+
 def get_chats(conn: sqlite3.Connection) -> list[Chat]:
     """List all chats with message counts."""
     rows = conn.execute("""

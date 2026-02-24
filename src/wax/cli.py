@@ -36,6 +36,34 @@ def main() -> None:
         "--batch", action="store_true", help="use provider Batch API (cheaper, slower)"
     )
 
+    stats_parser = sub.add_parser("stats", help="chat analytics and statistics")
+    stats_parser.add_argument("-c", "--chat", help="filter by chat JID or name substring")
+    stats_parser.add_argument("-n", "--top", type=int, default=10, help="top N items (default: 10)")
+    stats_parser.add_argument("--heatmap", action="store_true", help="activity heatmap by hour/day")
+    stats_parser.add_argument("--response-times", action="store_true", help="response times")
+    stats_parser.add_argument("--emoji", action="store_true", help="emoji usage stats")
+    stats_parser.add_argument("--media", action="store_true", help="media type breakdown")
+    stats_parser.add_argument("--starters", action="store_true", help="who initiates conversations")
+    stats_parser.add_argument("--lengths", action="store_true", help="message length trends")
+    stats_parser.add_argument("--all", action="store_true", help="show all analytics")
+    stats_parser.add_argument("--json", action="store_true", dest="json_output", help="JSON output")
+    stats_parser.add_argument("--since", help="start date (YYYY-MM-DD)")
+    stats_parser.add_argument("--until", help="end date (YYYY-MM-DD)")
+
+    contacts_parser = sub.add_parser("contacts", help="manage contact name mappings")
+    contacts_sub = contacts_parser.add_subparsers(dest="contacts_command")
+    contacts_sub.add_parser("list", help="show resolved contacts")
+
+    set_parser = contacts_sub.add_parser("set", help="set a contact name override")
+    set_parser.add_argument("jid", help="JID (e.g. 919810824347@s.whatsapp.net)")
+    set_parser.add_argument("name", help="display name")
+
+    rm_parser = contacts_sub.add_parser("rm", help="remove a contact name override")
+    rm_parser.add_argument("jid", help="JID to remove")
+
+    import_parser = contacts_sub.add_parser("import", help="import contacts from CSV/JSON")
+    import_parser.add_argument("file", type=Path, help="path to CSV or JSON file")
+
     args = parser.parse_args()
 
     if not args.command:
@@ -68,6 +96,12 @@ def main() -> None:
         out_path.write_bytes(db_bytes)
         log.info("decrypted database at %s (%d bytes)", out_path, len(db_bytes))
 
+    elif args.command == "stats":
+        _handle_stats(args)
+
+    elif args.command == "contacts":
+        _handle_contacts(args)
+
     elif args.command == "query":
         from wax.search import ensure_index, query
 
@@ -92,6 +126,123 @@ def main() -> None:
             _print_json(result, args.scores)
         else:
             _print_text(result, args.scores)
+
+
+def _handle_stats(args) -> None:
+    from wax.db import open_db, resolve_chat_jid
+    from wax.stats import run_stats
+
+    data_dir = Path(os.environ.get("WAX_DATA_DIR", str(WAX_DIR)))
+    db_path = data_dir / "msgstore.db"
+    if not db_path.exists():
+        log.error("msgstore.db not found at %s — run 'wax sync' first", db_path)
+        sys.exit(1)
+
+    chat_jid = None
+    if args.chat:
+        conn = open_db(db_path)
+        chat_jid = resolve_chat_jid(conn, args.chat)
+        conn.close()
+        if not chat_jid:
+            log.error("no chat matching '%s'", args.chat)
+            sys.exit(1)
+        log.info("stats for: %s", chat_jid)
+
+    mode_flags = {"heatmap", "response_times", "emoji", "media", "starters", "lengths", "top_chats"}
+    modes: set[str] = set()
+    if args.heatmap:
+        modes.add("heatmap")
+    if args.response_times:
+        modes.add("response_times")
+    if args.emoji:
+        modes.add("emoji")
+    if args.media:
+        modes.add("media")
+    if args.starters:
+        modes.add("starters")
+    if args.lengths:
+        modes.add("lengths")
+    if args.all:
+        modes = mode_flags
+    if not modes:
+        modes.add("top_chats")
+    modes.add("summary")
+
+    run_stats(
+        db_path,
+        chat_jid=chat_jid,
+        modes=modes,
+        limit=args.top,
+        json_output=args.json_output,
+        since=args.since,
+        until=args.until,
+    )
+
+
+def _handle_contacts(args) -> None:
+    import csv
+
+    from wax.contacts import (
+        build_resolver,
+        load_overrides,
+        save_overrides,
+    )
+
+    data_dir = Path(os.environ.get("WAX_DATA_DIR", str(WAX_DIR)))
+    wa_db_path = data_dir / "wa.db"
+
+    if not args.contacts_command:
+        # Default to list
+        args.contacts_command = "list"
+
+    if args.contacts_command == "list":
+        contacts = build_resolver(data_dir, wa_db_path)
+        overrides = load_overrides(data_dir)
+        if not contacts:
+            print("No contacts found.")
+            return
+        for jid in sorted(contacts):
+            source = "override" if jid in overrides else "wa.db"
+            print(f"  {jid}  {contacts[jid]}  ({source})")
+
+    elif args.contacts_command == "set":
+        overrides = load_overrides(data_dir)
+        overrides[args.jid] = args.name
+        save_overrides(data_dir, overrides)
+        print(f"set {args.jid} → {args.name}")
+
+    elif args.contacts_command == "rm":
+        overrides = load_overrides(data_dir)
+        if args.jid in overrides:
+            del overrides[args.jid]
+            save_overrides(data_dir, overrides)
+            print(f"removed {args.jid}")
+        else:
+            log.error("no override for %s", args.jid)
+            sys.exit(1)
+
+    elif args.contacts_command == "import":
+        overrides = load_overrides(data_dir)
+        path: Path = args.file
+        if not path.exists():
+            log.error("file not found: %s", path)
+            sys.exit(1)
+
+        if path.suffix == ".json":
+            with open(path) as f:
+                imported = json.load(f)
+        elif path.suffix == ".csv":
+            imported = {}
+            with open(path, newline="") as f:
+                for row in csv.DictReader(f):
+                    imported[row["jid"]] = row["name"]
+        else:
+            log.error("unsupported format: %s (use .json or .csv)", path.suffix)
+            sys.exit(1)
+
+        overrides.update(imported)
+        save_overrides(data_dir, overrides)
+        print(f"imported {len(imported)} contacts")
 
 
 def _print_text(result, show_scores: bool) -> None:

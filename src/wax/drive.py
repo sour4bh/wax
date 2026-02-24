@@ -1,9 +1,18 @@
 import logging
+from dataclasses import dataclass
 from pathlib import Path
 
 import requests
 
 log = logging.getLogger("wax.drive")
+
+
+@dataclass
+class BackupFiles:
+    """Paths to downloaded backup files."""
+
+    msgstore: Path
+    wa_db: Path | None = None
 
 BACKUP_API = "https://backup.googleapis.com/v1"
 USER_AGENT = "WhatsApp/2.24.6.77 A"
@@ -79,20 +88,8 @@ def download_file(
     return dest
 
 
-def fetch_latest_backup(token: str, out_dir: Path) -> Path:
-    """Download the most recent msgstore backup. Returns local file path."""
-    backups = list_backups(token)
-    if not backups:
-        raise FileNotFoundError("no WhatsApp backups found on Google Drive")
-
-    # Use the first (most recent) backup
-    backup = backups[0]
-    backup_name = backup["name"]
-    log.info("using backup: %s", backup_name)
-
-    files = list_files(token, backup_name)
-
-    # Find the main (non-incremental) database file
+def _find_msgstore(files: list[dict]) -> dict | None:
+    """Find the main (non-incremental) msgstore file in a backup file list."""
     db_files = [
         f for f in files
         if "msgstore.db.crypt" in f.get("name", "").lower()
@@ -100,16 +97,58 @@ def fetch_latest_backup(token: str, out_dir: Path) -> Path:
     ]
     if not db_files:
         db_files = [f for f in files if "msgstore" in f.get("name", "").lower()]
-    if not db_files:
+    return db_files[0] if db_files else None
+
+
+def _find_wa_db(files: list[dict]) -> dict | None:
+    """Find wa.db.crypt15 in a backup file list."""
+    wa_files = [
+        f for f in files
+        if "wa.db.crypt" in f.get("name", "").lower()
+        and "increment" not in f.get("name", "").lower()
+    ]
+    return wa_files[0] if wa_files else None
+
+
+def fetch_latest_backup(token: str, out_dir: Path) -> Path:
+    """Download the most recent msgstore backup. Returns local file path."""
+    result = fetch_backup_files(token, out_dir)
+    return result.msgstore
+
+
+def fetch_backup_files(token: str, out_dir: Path) -> BackupFiles:
+    """Download msgstore and wa.db (if present) from the most recent backup."""
+    backups = list_backups(token)
+    if not backups:
+        raise FileNotFoundError("no WhatsApp backups found on Google Drive")
+
+    backup = backups[0]
+    backup_name = backup["name"]
+    log.info("using backup: %s", backup_name)
+
+    files = list_files(token, backup_name)
+
+    # Download msgstore
+    msgstore_file = _find_msgstore(files)
+    if not msgstore_file:
         raise FileNotFoundError(f"no msgstore file found in backup {backup_name}")
+    log.info("downloading %s", msgstore_file["name"])
+    msgstore_path = download_file(
+        token, msgstore_file["name"], out_dir / Path(msgstore_file["name"]).name
+    )
 
-    target = db_files[0]
-    target_name = target["name"]
-    log.info("downloading %s", target_name)
+    # Download wa.db (optional)
+    wa_db_path = None
+    wa_db_file = _find_wa_db(files)
+    if wa_db_file:
+        log.info("downloading %s", wa_db_file["name"])
+        wa_db_path = download_file(
+            token, wa_db_file["name"], out_dir / Path(wa_db_file["name"]).name
+        )
+    else:
+        log.info("no wa.db found in backup")
 
-    # Use the full resource name for download
-    dest = out_dir / Path(target_name).name
-    return download_file(token, target_name, dest)
+    return BackupFiles(msgstore=msgstore_path, wa_db=wa_db_path)
 
 
 def _headers(token: str) -> dict[str, str]:
