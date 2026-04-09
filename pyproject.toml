@@ -17,7 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 search = [
-    "ragrep",  # hybrid RAG search — install separately if available
+    "ragrep @ git+https://github.com/fntune/ragrep.git",
 ]
 
 [project.scripts]
