@@ -20,3 +20,7 @@ wheels/
 *.crypt15
 *.key
 index/
+
+# Local-only
+CLAUDE.md
+research/

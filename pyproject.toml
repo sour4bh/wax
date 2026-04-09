@@ -4,16 +4,20 @@ version = "0.1.0"
 description = "WhatsApp backup ingestion pipeline"
 readme = "README.md"
 authors = [
-    { name = "sourabh sharma", email = "sour4bh@pm.me" }
+    { name = "sourabh sharma" }
 ]
 requires-python = ">=3.13"
 dependencies = [
     "gpsoauth==1.1.1",
     "openai>=1.0.0",
     "pycryptodome>=3.20",
-    "ragrep",
     "requests>=2.31",
     "wa-crypt-tools>=0.1.0",
+]
+
+[project.optional-dependencies]
+search = [
+    "ragrep",  # hybrid RAG search — install separately if available
 ]
 
 [project.scripts]
@@ -31,9 +35,6 @@ dev = [
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-
-[tool.uv.sources]
-ragrep = { path = "/Users/sour4bh/projects/aidaptive/ragrep", editable = true }
 
 [tool.ruff]
 target-version = "py313"
