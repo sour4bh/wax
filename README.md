@@ -128,7 +128,7 @@ OPENAI_API_KEY=...
 GEMINI_API_KEY=...
 ```
 
-Full reference in [CLAUDE.md](CLAUDE.md#config-env-vars).
+Full reference in [AGENTS.md](AGENTS.md#config-env-vars).
 
 ---
 
