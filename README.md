@@ -34,7 +34,7 @@ uv sync
 
 Copy `.env.example` to `.env` and fill in your credentials (see [Configuration](#configuration)).
 
-> **Search dependency:** `wax query` uses `ragrep` for hybrid RAG search, which is not on PyPI. Everything else (sync, decrypt, stats, media, contacts) works without it.
+> **Search dependency:** `wax query` uses `ragrep`, a hybrid RAG search package that isn't published yet, so `uv sync` doesn't install it. Everything else (sync, decrypt, stats, media, contacts) works without it, and `wax query` says so if it's missing. Don't `pip install ragrep`: the package of that name on PyPI is an unrelated project.
 
 ---
 

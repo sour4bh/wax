@@ -55,7 +55,7 @@ def main() -> None:
     contacts_sub.add_parser("list", help="show resolved contacts")
 
     set_parser = contacts_sub.add_parser("set", help="set a contact name override")
-    set_parser.add_argument("jid", help="JID (e.g. 919810824347@s.whatsapp.net)")
+    set_parser.add_argument("jid", help="JID (e.g. 15551234567@s.whatsapp.net)")
     set_parser.add_argument("name", help="display name")
 
     rm_parser = contacts_sub.add_parser("rm", help="remove a contact name override")
@@ -116,7 +116,14 @@ def main() -> None:
         _handle_media(args)
 
     elif args.command == "query":
-        from wax.search import ensure_index, query
+        from wax.search import ensure_index, query, search_available
+
+        if not search_available():
+            log.error(
+                "wax query needs the ragrep search package, which is not published yet. "
+                "sync, decrypt, stats, media and contacts work without it."
+            )
+            sys.exit(1)
 
         data_dir = Path(os.environ.get("WAX_DATA_DIR", str(WAX_DIR)))
         db_path = data_dir / "msgstore.db"
