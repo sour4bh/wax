@@ -1,3 +1,5 @@
+import pytest
+
 from wax.db import Message
 from wax.search import _group_into_windows
 
@@ -41,6 +43,7 @@ def test_group_into_windows_all_separate():
 
 def test_export_documents(msgstore_db):
     """Test export using the conftest fixture."""
+    pytest.importorskip("ragrep")
     from wax.search import export_documents
 
     docs = export_documents(msgstore_db)

@@ -1,6 +1,7 @@
 """Search over WhatsApp messages using ragrep (hybrid RAG pipeline)."""
 
 import hashlib
+import importlib.util
 import logging
 from datetime import UTC, datetime
 from pathlib import Path
@@ -74,6 +75,11 @@ def _render_window(window: list[Message], contacts: dict[str, str]) -> str:
             sender = "them"
         lines.append(f"{sender}: {msg.text}")
     return "\n".join(lines)
+
+
+def search_available() -> bool:
+    """True when the optional ragrep package is importable."""
+    return importlib.util.find_spec("ragrep") is not None
 
 
 def _get_index():

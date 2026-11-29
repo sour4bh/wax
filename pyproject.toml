@@ -15,11 +15,6 @@ dependencies = [
     "wa-crypt-tools>=0.1.0",
 ]
 
-[project.optional-dependencies]
-search = [
-    "ragrep @ git+https://github.com/fntune/ragrep.git",
-]
-
 [project.scripts]
 wax = "wax.cli:main"
 
